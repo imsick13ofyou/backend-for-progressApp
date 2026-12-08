@@ -4,3 +4,11 @@ node_modules/
 *.db-shm
 dist/
 .DS_Store
+.env
+.env.*
+!.env.example
+data/
+backups/
+coverage/
+*.log
+*.dump

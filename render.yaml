@@ -1,0 +1,40 @@
+# Both resources use Render's free plans. The free Postgres database expires after 30 days.
+services:
+  - type: web
+    name: progress-backend
+    runtime: node
+    plan: free
+    region: frankfurt
+    numInstances: 1
+    buildCommand: npm ci --include=dev && npm run build && npm prune --omit=dev
+    startCommand: npm start
+    healthCheckPath: /ready
+    autoDeployTrigger: "off"
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATABASE_URL
+        fromDatabase:
+          name: progress-db
+          property: connectionString
+      - key: SESSION_TTL_HOURS
+        value: "168"
+      # Enter the real frontend origin when creating the Blueprint.
+      - key: CORS_ORIGINS
+        sync: false
+      # Render's managed ingress is the single hop immediately before this app.
+      # Trust only the last hop, never an arbitrary client-supplied forwarding chain.
+      - key: TRUST_PROXY
+        value: "1"
+
+databases:
+  - name: progress-db
+    plan: free
+    region: frankfurt
+    postgresMajorVersion: "18"
+    databaseName: progress
+    user: progress
+    # Internal connections from the web service only. Temporarily allow your IP for pg_dump.
+    ipAllowList: []
