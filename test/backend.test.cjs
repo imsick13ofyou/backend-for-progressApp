@@ -15,6 +15,7 @@ after(() => admin.end());
 const token = 'a'.repeat(43);
 const authorization = `Bearer ${token}`;
 const password = 'Learning-password-123';
+const frontendOrigin = 'https://start-app-hv6h-git-with-backend-tests-projects-48c1af28.vercel.app';
 
 async function database(t) {
   const schema = `test_progress_${randomBytes(8).toString('hex')}`;
@@ -111,17 +112,86 @@ test('invalid JSON, missing snapshots, long identifiers and oversized bodies are
   assert.equal((await fetch(`${url}/api/progress`, { method: 'PUT', headers, body: JSON.stringify({ value: 'x'.repeat(5 * 1024 * 1024) }) })).status, 413);
 });
 
-test('only configured origins receive CORS permission, including bearer preflight', async (t) => {
-  const { url } = await serve(t);
-  const headers = { Origin: 'https://app.example.com', Authorization: authorization };
-  const allowed = await fetch(`${url}/api/progress`, { headers });
-  assert.equal(allowed.headers.get('access-control-allow-origin'), headers.Origin);
-  const denied = await fetch(`${url}/api/progress`, { headers: { ...headers, Origin: 'https://other.example.com' } });
-  assert.equal(denied.headers.get('access-control-allow-origin'), null);
-  const preflight = await fetch(`${url}/api/auth/register`, { method: 'OPTIONS', headers: { Origin: headers.Origin, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'authorization,content-type' } });
-  assert.equal(preflight.status, 204);
-  assert.match(preflight.headers.get('access-control-allow-headers'), /Authorization/);
-  assert.match(preflight.headers.get('access-control-allow-methods'), /POST/);
+test('production CORS preserves existing origins and permits only the exact configured frontend', async (t) => {
+  const existingOrigins = ['https://app.example.com', ...loadConfig({}).corsOrigins];
+  const config = loadConfig({
+    NODE_ENV: 'production',
+    DATABASE_URL: 'postgresql://localhost/progress_test',
+    CORS_ORIGINS: `${existingOrigins.join(',')}, ${frontendOrigin}`,
+  });
+  assert.deepEqual(config.corsOrigins, [...existingOrigins, frontendOrigin]);
+  assert.throws(() => loadConfig({ CORS_ORIGINS: `${frontendOrigin}/` }), /CORS_ORIGINS/);
+  const { url } = await serve(t, { config });
+  const routes = [
+    ['POST', '/api/auth/register'],
+    ['POST', '/api/auth/login'],
+    ['GET', '/api/auth/me'],
+    ['POST', '/api/auth/logout'],
+    ['GET', '/api/progress'],
+    ['PUT', '/api/progress'],
+    ['DELETE', '/api/progress'],
+  ];
+  for (const origin of config.corsOrigins) {
+    for (const [method, route] of routes) {
+      // Preflight must work without a session, before auth rejects the actual request.
+      const preflight = await fetch(url + route, { method: 'OPTIONS', headers: {
+        Origin: origin,
+        'Access-Control-Request-Method': method,
+        'Access-Control-Request-Headers': 'authorization,content-type',
+      } });
+      assert.equal(preflight.status, 204);
+      assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+      assert.deepEqual(preflight.headers.get('access-control-allow-methods').split(',').map((value) => value.trim()).sort(), ['DELETE', 'GET', 'POST', 'PUT']);
+      assert.deepEqual(preflight.headers.get('access-control-allow-headers').toLowerCase().split(',').map((value) => value.trim()).sort(), ['authorization', 'content-type']);
+      assert.match(preflight.headers.get('vary'), /Origin/i);
+    }
+    const me = await fetch(`${url}/api/auth/me`, { headers: { Origin: origin, Authorization: authorization } });
+    assert.equal(me.status, 200);
+    assert.equal(me.headers.get('access-control-allow-origin'), origin);
+    assert.deepEqual(await me.json(), { user: { id: 'alice', email: 'alice@example.com' } });
+  }
+  for (const [method, route] of routes.filter(([, route]) => !['/api/auth/register', '/api/auth/login'].includes(route))) {
+    const response = await fetch(url + route, { method, headers: { Origin: frontendOrigin } });
+    assert.equal(response.status, 401);
+    assert.equal(response.headers.get('access-control-allow-origin'), frontendOrigin);
+    assert.deepEqual(await response.json(), { message: 'Unauthorized' });
+  }
+  for (const route of ['/api/auth/register', '/api/auth/login']) {
+    const response = await fetch(url + route, { method: 'POST', headers: { Origin: frontendOrigin, 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(response.status, 400);
+    assert.equal(response.headers.get('access-control-allow-origin'), frontendOrigin);
+  }
+  const headers = { Origin: frontendOrigin, Authorization: authorization, 'Content-Type': 'application/json' };
+  const saved = await fetch(`${url}/api/progress`, { method: 'PUT', headers, body: '{"step":3}' });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.headers.get('access-control-allow-origin'), frontendOrigin);
+  const loaded = await fetch(`${url}/api/progress`, { headers });
+  assert.equal(loaded.status, 200);
+  assert.equal(loaded.headers.get('access-control-allow-origin'), frontendOrigin);
+  assert.deepEqual(await loaded.json(), { step: 3 });
+  const deleted = await fetch(`${url}/api/progress`, { method: 'DELETE', headers });
+  assert.equal(deleted.status, 204);
+  assert.equal(deleted.headers.get('access-control-allow-origin'), frontendOrigin);
+  const missing = await fetch(`${url}/api/progress`, { headers });
+  assert.equal(missing.status, 404);
+  assert.equal(missing.headers.get('access-control-allow-origin'), frontendOrigin);
+
+  for (const origin of ['https://other.example.com', 'https://other-app.vercel.app', `${frontendOrigin}.evil.example`]) {
+    for (const [, route] of routes) {
+      const preflight = await fetch(url + route, { method: 'OPTIONS', headers: {
+        Origin: origin,
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'authorization,content-type',
+      } });
+      assert.equal(preflight.headers.get('access-control-allow-origin'), null);
+    }
+    const denied = await fetch(`${url}/api/auth/me`, { headers: { Origin: origin, Authorization: authorization } });
+    assert.equal(denied.status, 200);
+    assert.equal(denied.headers.get('access-control-allow-origin'), null);
+    const unauthorized = await fetch(`${url}/api/progress`, { headers: { Origin: origin } });
+    assert.equal(unauthorized.status, 401);
+    assert.equal(unauthorized.headers.get('access-control-allow-origin'), null);
+  }
 });
 
 test('unexpected storage errors return generic JSON without leaking internals', async (t) => {

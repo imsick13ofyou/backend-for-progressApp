@@ -36,6 +36,38 @@ Render подставит приватный `DATABASE_URL` автоматиче
 
 `PORT` вручную не задавайте: используйте значение Render. Для первоначального запуска PostgreSQL выберите Free и версию 18. Blueprint запрещает внешние подключения к БД через `ipAllowList: []`, сохраняя внутренний доступ сервиса. [Справочник Blueprint](https://render.com/docs/blueprint-spec).
 
+## CORS для production-фронтенда
+
+Backend: `https://backend-for-progressapp.onrender.com`.
+Разрешаемый frontend origin: `https://start-app-hv6h-git-with-backend-tests-projects-48c1af28.vercel.app`.
+
+Существующий middleware уже читает список точных origins из `CORS_ORIGINS`, разделённый запятыми. Для подключения фронтенда достаточно изменить окружение сервиса Render; менять middleware не требуется.
+
+В настройках окружения backend-сервиса найдите `CORS_ORIGINS` и **добавьте к существующему значению через запятую**, сохранив все текущие записи:
+
+```text
+https://start-app-hv6h-git-with-backend-tests-projects-48c1af28.vercel.app
+```
+
+Если сейчас разрешены только два локальных origin, итоговое значение будет таким:
+
+```dotenv
+CORS_ORIGINS=http://localhost:5173,http://localhost:3000,https://start-app-hv6h-git-with-backend-tests-projects-48c1af28.vercel.app
+```
+
+Если в Render есть другие origins, оставьте их тоже. Не добавляйте завершающий `/`, wildcard `*` или маску для `vercel.app`. Изменение `.env.example` не меняет окружение Render; `render.yaml` оставляет `CORS_ORIGINS` с `sync: false`, чтобы список задавался в окружении сервиса. Новое значение применяется при следующем запуске процесса; сохранение окружения с перезапуском/деплоем выполняйте отдельно в рамках разрешённого изменения сервиса.
+
+После применения окружения проверьте развёрнутый API (в PowerShell используйте `curl.exe` вместо `curl`):
+
+```sh
+curl -i -X OPTIONS 'https://backend-for-progressapp.onrender.com/api/auth/login' -H 'Origin: https://start-app-hv6h-git-with-backend-tests-projects-48c1af28.vercel.app' -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: Authorization,Content-Type'
+curl -i -X OPTIONS 'https://backend-for-progressapp.onrender.com/api/progress' -H 'Origin: https://start-app-hv6h-git-with-backend-tests-projects-48c1af28.vercel.app' -H 'Access-Control-Request-Method: PUT' -H 'Access-Control-Request-Headers: Authorization,Content-Type'
+curl -i 'https://backend-for-progressapp.onrender.com/api/auth/me' -H 'Origin: https://start-app-hv6h-git-with-backend-tests-projects-48c1af28.vercel.app'
+curl -i 'https://backend-for-progressapp.onrender.com/api/progress' -H 'Origin: https://other-app.vercel.app'
+```
+
+У разрешённого origin OPTIONS должен вернуть `204`, `Access-Control-Allow-Origin` с точным frontend origin, методы `GET,POST,PUT,DELETE` и заголовки `Content-Type,Authorization`. Ответ `/api/auth/me` без токена должен вернуть `401` с тем же `Access-Control-Allow-Origin`. У постороннего origin этот заголовок должен отсутствовать; сам HTTP-ответ может по-прежнему иметь статус `401`, поскольку CORS ограничивает доступ браузера к ответу и не заменяет авторизацию. Проверяйте также обычные успешные ответы с действующей сессией. Один только статус `204` у preflight не подтверждает корректность CORS.
+
 ## Регистрация и вход
 
 Подходит любой корректный email, включая Gmail. Это обычная регистрация с собственным паролем для приложения. Подтверждение адреса, отправка писем, восстановление пароля и OAuth «Войти через Google» не реализованы в этом учебном варианте. Пароль от Google передавать приложению не нужно.
